@@ -26,42 +26,6 @@ The API listens on [127.0.0.1:4000](http://127.0.0.1:4000/api/health). It prints
 4. In **Reconciliation**, upload [the sample statement](data/bank_statement_sample.csv). Review the Kestrel receipt and approve the suggested allocation. The balance of INV-1004 becomes zero. Try a partial Orbis payment, Quillon TDS closure and the three Saffron Peak invoices.
 5. Use **Organization → Reset demo data** to restore the fixtures when finished. Review the confirmation carefully, since it clears the demo history.
 
-### Try the API in a second PowerShell terminal
-
-```powershell
-$api = 'http://127.0.0.1:4000/api'
-$headers = @{ 'X-Acme-Action' = '1' }
-$credentials = Get-Credential -UserName 'operator' -Message 'Enter the API operator password'
-$body = @{ password = $credentials.GetNetworkCredential().Password } | ConvertTo-Json
-Invoke-RestMethod -Method Post -Uri "$api/session" -ContentType 'application/json' -Headers $headers -Body $body -SessionVariable account
-Invoke-RestMethod -Uri "$api/invoices?overdue=true" -WebSession $account
-Invoke-RestMethod -Uri "$api/customers/C002" -WebSession $account
-```
-
-For a preview of an overdue reminder, use the following command while mail is in preview mode. The supplied INV-1004 becomes overdue after 19 September 2026.
-
-```powershell
-Invoke-RestMethod -Method Post -Uri "$api/invoices/INV-1004/reminders" -Headers $headers -WebSession $account
-```
-
-In PowerShell 7+, try the sample statement and inspect the first suggestion. No payment is applied by uploading a file.
-
-```powershell
-$upload = @{ file = Get-Item -LiteralPath './data/bank_statement_sample.csv' }
-$statement = Invoke-RestMethod -Method Post -Uri "$api/statements" -Form $upload -Headers $headers -WebSession $account
-$statement.rows | Select-Object narration, credit, state, suggestion
-$receipt = $statement.rows[0]
-$receipt.suggestion | ConvertTo-Json -Depth 5
-```
-
-To approve the first exact match in the local demo, then verify that INV-1004 has a zero balance, run this after reviewing the suggestion.
-
-```powershell
-$approval = @{ allocations = $receipt.suggestion.allocations } | ConvertTo-Json -Depth 5
-Invoke-RestMethod -Method Post -Uri "$api/receipts/$($receipt._id)/approve" -Headers $headers -ContentType 'application/json' -Body $approval -WebSession $account
-Invoke-RestMethod -Uri "$api/invoices/INV-1004" -WebSession $account
-```
-
 ## Persistent development and live testing
 
 Start from a fresh clone with the two dependency installs above (`npm ci --prefix backend` and `npm ci --prefix frontend`). You can go straight to Docker without downloading the demo database binary.
