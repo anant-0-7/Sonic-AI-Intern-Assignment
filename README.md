@@ -2,28 +2,40 @@
 
 ## Setup
 
-Install Git, Node.js 22.16+ with npm, and Docker Desktop. Start Docker Desktop with Linux containers and open PowerShell.
+Install Git, Node.js 22.16 or later with npm, and Docker with Compose v2 or later. Start Docker before continuing.
+
+Use a terminal on macOS or Linux, or PowerShell on Windows. If PowerShell blocks `npm`, use `npm.cmd` in its place.
 
 ### 1. Clone the repository and install dependencies
 
-```powershell
+```sh
 git clone https://github.com/anant-0-7/Sonic-AI-Intern-Assignment.git
 cd Sonic-AI-Intern-Assignment
-npm.cmd ci --prefix backend
-npm.cmd ci --prefix frontend
+npm ci --prefix backend
+npm ci --prefix frontend
 ```
 
 ### 2. Configure Gmail and Gemini
 
-```powershell
-if (-not (Test-Path .env)) { Copy-Item .env.example .env }
-notepad .env
+Create `.env` in the project root if it doesn't already exist. Run the command for your system.
+
+**macOS or Linux**
+
+```sh
+cp -n .env.example .env
 ```
 
-Fill in these four existing entries, leave the other settings unchanged, and save the file. Use two dedicated Gmail accounts you control. The app sends real email.
+**Windows PowerShell**
+
+```powershell
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+```
+
+Open `.env` in a text editor, update these five existing entries and save the file. Leave the other settings unchanged. Use two dedicated Gmail accounts you control. The app sends real email.
 
 | Variable | Value |
 |---|---|
+| `MAIL_MODE` | `live` |
 | `ORG_EMAIL` | Gmail address that sends reminders and reads replies |
 | `MAIL_PASSWORD` | [App password](https://myaccount.google.com/apppasswords) for that account, without spaces. Enable 2-Step Verification first. |
 | `TEST_CUSTOMER_EMAIL` | Second Gmail address for replying as Kestrel Foods |
@@ -33,20 +45,19 @@ Fill in these four existing entries, leave the other settings unchanged, and sav
 
 In the same terminal, run the following commands. The backend loads the supplied data on first startup.
 
-```powershell
+```sh
 docker compose up -d --wait
-$env:MAIL_MODE = "live"
-npm.cmd --prefix backend run dev
+npm --prefix backend run dev
 ```
 
 Keep this terminal open and copy the **temporary local operator password** it prints.
 
 ### 4. Start the frontend and sign in
 
-Open a second PowerShell terminal in the cloned `Sonic-AI-Intern-Assignment` folder.
+Open a second terminal in the cloned `Sonic-AI-Intern-Assignment` folder.
 
-```powershell
-npm.cmd --prefix frontend run dev
+```sh
+npm --prefix frontend run dev
 ```
 
 Open [http://127.0.0.1:5173](http://127.0.0.1:5173) and sign in with the password from step 3.
