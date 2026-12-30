@@ -4,6 +4,7 @@ import {
   type BankRow,
   type Customer,
   type Invoice,
+  type PaymentEmail,
   type Suggestion,
 } from '../domain.js';
 import { payerIndex } from './payer.js';
@@ -41,17 +42,35 @@ function combinations(invoices: Invoice[], target: number) {
 }
 export function matcher(customers: Customer[], invoices: Invoice[]) {
   const compare = payerIndex(customers);
-  return (row: BankRow): Suggestion => {
+  return (row: BankRow, emails: PaymentEmail[] = []): Suggestion => {
     if (!row.credit) return none('Outgoing payment');
     if (/\b(?:int[.]pd|interest|cashback)\b/i.test(row.narration))
       return none('Non-customer bank credit');
-    const refs = invoiceRefs(row.narration + ' ' + row.reference);
+    const bankRefs = invoiceRefs(row.narration + ' ' + row.reference).sort();
+    const sender = emails[0]?.customer_id;
+    const emailRefs = emails.find((e) => e.invoice_numbers.length)?.invoice_numbers ?? [];
+    if (
+      emails.some(
+        (e) =>
+          e.customer_id !== sender ||
+          (e.invoice_numbers.length && e.invoice_numbers.join() !== emailRefs.join()),
+      )
+    )
+      return none('Payment emails disagree on the customer or invoices');
+    if (bankRefs.length && emailRefs.length && bankRefs.join() !== emailRefs.join())
+      return none('Payment email and bank invoice references conflict');
+    const refs = bankRefs.length ? bankRefs : emailRefs;
     const pool = invoices.filter(
       (i) => open(i) && i.currency === row.currency && i.invoice_date <= row.txn_date,
     );
     const named = pool.filter((i) => refs.includes(i.invoice_number));
     if (named.length !== refs.length) return none('Invoice reference is ineligible or unknown');
     const [payer, second] = compare(row.narration);
+    if (
+      sender &&
+      (named.some((i) => i.customer_id !== sender) || (payer?.credible && payer.id !== sender))
+    )
+      return none('Payment email sender conflicts with the payer or invoice');
     if (!named.length && (!payer?.credible || (second?.credible && payer.score - second.score < 0.12)))
       return none('Insufficient or ambiguous payer evidence');
     const id = named[0]?.customer_id ?? payer.id;
@@ -60,6 +79,18 @@ export function matcher(customers: Customer[], invoices: Invoice[]) {
     const customer = customers.find((c) => c._id === id)!;
     const candidates = named.length ? named : pool.filter((i) => i.customer_id === id);
     const payerPts = payer?.credible && payer.id === id ? Math.round(40 * payer.score) : 0;
+    // Count a matching bank reference once, even if the customer repeats the claim.
+    const emailPts = !sender ? 0 : emailRefs.length ? 25 : 10;
+    const evidence = payerPts + (bankRefs.length ? 20 : 0) + emailPts;
+    const reasons: string[] = [];
+    if (bankRefs.length) reasons.push('Invoice reference');
+    if (payerPts) reasons.push('Payer name');
+    if (sender)
+      reasons.push(
+        emailRefs.length
+          ? 'Payment email matches reference and invoice'
+          : 'Payment email matches reference',
+      );
     const ranked: Suggestion[] = [];
     for (const i of candidates) {
       if (refs.length > 1 || row.credit > i.balance_due) continue;
@@ -68,10 +99,9 @@ export function matcher(customers: Customer[], invoices: Invoice[]) {
       const partial = /\b(?:part|partial|instalment|installment|advance)\b/i.test(row.narration);
       const timing = row.txn_date <= i.due_date ? 10 : 8;
       const amount = exact ? 30 : tds ? 27 : partial || refs.length ? 15 : 10;
-      const score = payerPts + amount + timing + (refs.length ? 20 : 0);
+      const score = Math.min(100, evidence + amount + timing);
       const reason = [
-        ...(refs.length ? ['Invoice reference'] : []),
-        ...(payerPts ? ['Payer name'] : []),
+        ...reasons,
         exact ? 'Exact balance' : tds ? 'Possible 10% TDS on subtotal' : 'Possible partial payment',
       ];
       ranked.push({ score, reason: reason.join(' · '), allocations: [allocation(i, row.credit)] });
@@ -80,8 +110,10 @@ export function matcher(customers: Customer[], invoices: Invoice[]) {
       for (const group of combinations(candidates, row.credit)) {
         if (refs.length && refs.length !== group.length) continue;
         ranked.push({
-          score: payerPts + 40 + (refs.length ? 20 : 0),
-          reason: 'Same payer · Exact combined balances',
+          score: Math.min(100, evidence + 40),
+          reason: sender
+            ? [...reasons, 'Exact combined balances'].join(' · ')
+            : 'Same payer · Exact combined balances',
           allocations: group.map((i) => allocation(i)),
         });
       }

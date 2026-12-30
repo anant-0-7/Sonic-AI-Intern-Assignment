@@ -500,6 +500,40 @@ a.pair {
   color: var(--ink);
   padding: 0 0 6px;
 }
+.email-excerpt {
+  margin-top: 8px;
+  font-size: 12px;
+}
+.email-excerpt span {
+  color: var(--pine);
+  font-weight: 600;
+}
+.email-excerpt p {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.payment-email .pair {
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-bottom: 10px;
+}
+.payment-email strong,
+.payment-email blockquote {
+  color: var(--ink);
+}
+.payment-email blockquote {
+  margin-top: 12px;
+  padding-left: 12px;
+  border-left: 3px solid var(--stroke);
+  max-height: 12rem;
+  overflow-y: auto;
+}
+.payment-email blockquote p {
+  white-space: pre-wrap;
+  margin-top: 4px;
+}
 .split {
   margin-top: -10px;
   gap: 14px;

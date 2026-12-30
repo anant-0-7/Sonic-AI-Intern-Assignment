@@ -20,6 +20,9 @@ import {
 } from '../domain.js';
 import { z } from 'zod';
 
+// Use the same case-insensitive lookup for duplicate receipts and email evidence.
+export const referenceCollation = { locale: 'en', strength: 2 };
+
 async function seeds(config: Config) {
   const read = async (name: string) =>
     JSON.parse(await readFile(join(root, 'data', name + '.json'), 'utf8'));
@@ -86,8 +89,12 @@ export class Store {
       this.sessions.createIndex({ expires: 1 }, { expireAfterSeconds: 0 }),
       this.messages.createIndex({ thread: 1, created: 1 }),
       this.messages.createIndex({ reminder: 1, created: -1 }),
+      this.messages.createIndex({ payment_reference: 1 }, { sparse: true }),
       this.conversations.createIndex({ updated: -1 }),
-      this.receipts.createIndex({ reference: 1 }),
+      this.receipts.createIndex(
+        { reference: 1 },
+        { name: 'bank_reference_ci', collation: referenceCollation },
+      ),
     ]);
     if (!(await this.org.findOne({ _id: 'acme' }))) await this.reset(c, false);
   }

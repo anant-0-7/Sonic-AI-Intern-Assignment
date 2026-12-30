@@ -152,6 +152,12 @@ export type Message = {
   in_reply_to?: string;
   intent?: string[];
   claim?: string;
+  payment_reference?: string;
   reminder?: string;
+};
+export type PaymentEmail = Pick<Message, '_id' | 'thread' | 'created' | 'subject' | 'body'> & {
+  sender: string;
+  customer_id: string;
+  invoice_numbers: string[];
 };
 export type Cursor = { _id: string; validity: string; uid: number };

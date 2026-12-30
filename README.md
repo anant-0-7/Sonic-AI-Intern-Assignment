@@ -87,9 +87,9 @@ Base URL `http://127.0.0.1:4000/api`. All paths below are relative to this URL.
 | `GET /conversations` | Lists threads. Filter by `customer_id` or `state` (`active`, `review`, `ignored`). |
 | `GET /conversations/:id` | Returns the thread, messages and any draft. |
 | `POST /conversations/:id/reply` | Sends a reviewed reply with `{"last_id":"<latest message ID>","body":"Here is your balance. {{balance}}"}`. Use `{{payment}}` for bank details. |
-| `POST /statements` | Upload a [CSV](data/bank_statement_sample.csv) as multipart field `file` (up to 1 MiB and 1,000 rows). Returns rows and suggestions. |
+| `POST /statements` | Upload a [CSV](data/bank_statement_sample.csv) as multipart field `file` (up to 1 MiB and 1,000 rows). Returns the same rows as the statement detail endpoint. |
 | `GET /statements` | Lists uploaded statements. |
-| `GET /statements/:id/rows` | Returns rows, current suggestions and approved payments. |
+| `GET /statements/:id/rows` | Returns rows, current suggestions and approved payments. A credit can include `payment_emails` when a known customer reports payment using its unique bank reference. Each email includes the sender, subject, body, time, thread ID and invoice numbers. |
 | `POST /receipts/:id/approve` | Applies the allocations below and returns the payment and updated invoices. |
 | `POST /receipts/:id/reject` | Rejects a pending receipt without changing balances. |
 | `POST /demo/reset` | Send `{"confirm":true}` to restore the initial data and clear edits, conversations, statements and payments. Returns 204. |

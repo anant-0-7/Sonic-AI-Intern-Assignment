@@ -22,6 +22,7 @@ import {
   reviewText,
 } from '../integrations/agent.js';
 import { invoiceRefs } from '../matching/rank.js';
+import { paymentReference } from '../matching/reference.js';
 
 const sensitive =
   /\b(disput\w*|legal|lawyer|court|litigat\w*|sue|incorrect|wrong|refund|extension|extend\w*|instal+ments?|more time|extra time|waive\w*|postpone|delay|can (?:i|we) pay (?:on|later|next|tomorrow|after|in \d+))\b/i;
@@ -250,7 +251,15 @@ export class Collections {
       const claim = plan.intents.some((intent) => intent === 'paid_claim' || intent === 'promise')
         ? body
         : undefined;
-      await s.messages.updateOne({ _id: id }, { $set: { intent: plan.intents, claim } });
+      const held = ctx.reviewRequired || needsReview(plan);
+      const reference =
+        !held && plan.intents.includes('paid_claim') && !plan.intents.includes('promise')
+          ? paymentReference(text)
+          : undefined;
+      await s.messages.updateOne(
+        { _id: id },
+        { $set: { intent: plan.intents, claim, ...(reference && { payment_reference: reference }) } },
+      );
       if (plan.intents.includes('other_customer')) {
         await s.conversations.updateOne(
           { _id: thread._id },
@@ -258,7 +267,7 @@ export class Collections {
         );
         return;
       }
-      if (ctx.reviewRequired || needsReview(plan)) {
+      if (held) {
         const draft = reviewDraft(ctx, plan, others);
         const reason = ctx.reviewRequired
           ? 'Sensitive request or existing review'

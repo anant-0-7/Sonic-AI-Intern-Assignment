@@ -48,6 +48,12 @@ async function upload() {
   const response = await api.post('/api/statements').set(action).attach('file', sample).expect(200);
   return response.body.rows as (Receipt & { suggestion: Suggestion })[];
 }
+async function paidClaim(body: string, other: Partial<Incoming> = {}) {
+  const inbound = email(body, other);
+  agent.mockResolvedValueOnce({ confidence: 0.98, intents: ['paid_claim'], review_draft: '' });
+  await server.collections.receive(inbound);
+  return inbound;
+}
 beforeAll(async () => {
   const overdue = domain.overdue;
   vi.spyOn(domain, 'overdue').mockImplementation((i) => overdue(i, '2026-12-28'));
@@ -136,6 +142,114 @@ it('threads messages, records claims, settles only once and stops reminders afte
   expect(await s.messages.countDocuments()).toBe(0);
   expect(await s.receipts.countDocuments()).toBe(0);
   expect((await s.invoice('INV-1004')).balance_due).toBe(5900000);
+});
+it('links a later payment email, resolves two equal balances and preserves the email after approval', async () => {
+  const fixture = join(root, 'backend/tests/fixtures/statement-payment-email.csv');
+  const { body: statement } = await api
+    .post('/api/statements')
+    .set(action)
+    .attach('file', fixture)
+    .expect(200);
+  expect(statement.rows[0].suggestion.allocations).toEqual([]);
+  const row = async () =>
+    (await api.get('/api/statements/' + statement._id + '/rows').expect(200)).body.rows[0];
+  const claim = await paidClaim('We paid INV-1004 yesterday, reference\nn123456789.');
+  const linked = await row();
+  expect(linked.payment_emails).toMatchObject([
+    {
+      _id: claim.id,
+      sender: claim.sender,
+      body: claim.body,
+      invoice_numbers: ['INV-1004'],
+      customer_id: 'C002',
+    },
+  ]);
+  expect(linked.suggestion.reason).toContain('Payment email');
+  expect(linked.suggestion.score).toBeLessThanOrEqual(100);
+  expect(linked.suggestion.allocations).toEqual([
+    { invoice_number: 'INV-1004', version: 1, amount: 5900000 },
+  ]);
+  expect((await s.invoice('INV-1004')).balance_due).toBe(5900000);
+  expect(await s.payments.countDocuments()).toBe(0);
+  const thread = (await api.get('/api/conversations/' + linked.payment_emails[0].thread).expect(200))
+    .body;
+  expect(thread.messages[0]._id).toBe(claim.id);
+  await api
+    .post('/api/receipts/' + linked._id + '/approve')
+    .set(action)
+    .send({ allocations: linked.suggestion.allocations })
+    .expect(200);
+  expect(await row()).toMatchObject({ state: 'approved', payment_emails: linked.payment_emails });
+  expect((await s.invoice('INV-1005')).balance_due).toBe(5900000);
+  expect(send).not.toHaveBeenCalled();
+});
+it('uses one exact reference per credit, counts repeats once and abstains on conflicting claims', async () => {
+  const bank = new Reconciliation(s);
+  const csv = (rows: string[]) =>
+    Buffer.from(['txn_date,narration,reference,credit,debit,currency', ...rows].join('\n'));
+  await paidClaim('Paid INV-1004. UTR: N123456789');
+  const statement = await bank.upload(
+    csv([
+      '2026-10-02,NEFT CR,N123456789,59000,,INR',
+      '2026-10-02,NEFT CR,N12345678,59000,,INR',
+      '2026-10-02,NEFT CR,N1234567890,59000,,INR',
+      '2026-10-02,NEFT CR,,59000,,INR',
+      '2026-10-02,NEFT DR,N123456789,,59000,INR',
+    ]),
+  );
+  const first = statement.rows[0];
+  expect(first.suggestion?.allocations[0]?.invoice_number).toBe('INV-1004');
+  expect(statement.rows.slice(1).every((r) => !r.payment_emails)).toBe(true);
+  const current = async () => (await bank.details(statement._id)).rows[0];
+  await paidClaim('Paid INV-1004. Ref N123456789');
+  expect((await current()).suggestion).toEqual(first.suggestion);
+  await paidClaim('Paid INV-1005. Ref N123456789');
+  expect((await current()).suggestion).toMatchObject({
+    allocations: [],
+    reason: expect.stringContaining('disagree'),
+  });
+  const duplicate = await bank.upload(csv(['2026-10-04,NEFT CR,n123456789,59000,,INR']));
+  expect(duplicate.rows[0].duplicate_risk).toBe(true);
+  expect(duplicate.rows[0].payment_emails).toBeUndefined();
+  expect((await current()).payment_emails).toBeUndefined();
+});
+it('ignores untrusted senders, promises, held claims, wrong owners and changed contacts', async () => {
+  const body = 'We paid INV-1004. Ref 624811204417';
+  await server.collections.receive(email(body, { sender: 'unknown@example.com' }));
+  await server.collections.receive(email(body, { sender: 'customer1@example.com' }));
+  await server.collections.receive(email(body, { automatic: true }));
+  expect(agent).not.toHaveBeenCalled();
+  agent.mockResolvedValueOnce({ confidence: 1, intents: ['promise'], review_draft: '' });
+  await server.collections.receive(email('We will pay INV-1004, ref 624811204417'));
+  agent.mockResolvedValueOnce({ confidence: 0.4, intents: ['paid_claim'], review_draft: '' });
+  await server.collections.receive(email(body));
+  await paidClaim(body + ' We dispute this invoice.');
+  expect(await s.messages.countDocuments({ payment_reference: { $exists: true } })).toBe(0);
+  await paidClaim(body);
+  const [match] = await upload();
+  expect(match.suggestion.reason).toContain('Payment email');
+  await api
+    .patch('/api/customers/C002/email')
+    .set(action)
+    .send({ email: 'new@example.com' })
+    .expect(200);
+  expect((await upload())[0].suggestion.reason).not.toContain('Payment email');
+});
+it('never lets an email override a conflicting payer, invoice, date, amount or currency', async () => {
+  const conflicts = [
+    '2026-10-02,REDWOOD CLINICS,N00001,59000,,INR',
+    '2026-10-02,KESTREL FOODS INV-1005,N00002,59000,,INR',
+    '2026-08-01,KESTREL FOODS,N00003,59000,,INR',
+    '2026-10-02,KESTREL FOODS,N00004,59001,,INR',
+    '2026-10-02,KESTREL FOODS,N00005,59000,,USD',
+  ];
+  for (const row of conflicts) await paidClaim('We paid INV-1004. Reference ' + row.split(',')[2]);
+  const input = ['txn_date,narration,reference,credit,debit,currency', ...conflicts].join('\n');
+  const { rows } = await new Reconciliation(s).upload(Buffer.from(input));
+  for (const row of rows) {
+    expect(row.payment_emails).toHaveLength(1);
+    expect(row.suggestion?.allocations).toEqual([]);
+  }
 });
 it('rejects or manually overrides a match, handles partial payments, enforces TDS policy and commits a split', async () => {
   const rows = await upload();
@@ -289,6 +403,31 @@ it('requires a human to edit or send a scoped AI draft even if the model missed 
   expect(sent.body).toContain('INV-1004');
   expect(sent.body).not.toContain(text);
   expect((await s.conversations.findOne({ _id: thread!._id }))?.draft_source).toBeFalsy();
+});
+it('sends the same full reviewed reply it stores, including both blocks before the signature', async () => {
+  const config = { ...c, MAIL_MODE: 'live' as const, TEST_CUSTOMER_EMAIL: 'arjun@consenting-demo.org' };
+  await s.reset(config);
+  const { collections } = createApp(s, config, { read, send }, agent);
+  const note = 'Thank you for your request. Our team will review the proposed change.';
+  agent.mockResolvedValueOnce({ intents: ['extension'], confidence: 1, review_draft: note });
+  const inbound = email('Could we have more time to pay?', { sender: config.TEST_CUSTOMER_EMAIL });
+  await collections.receive(inbound);
+  const thread = await s.conversations.findOne({ last_id: inbound.id });
+  expect(thread?.draft).toContain(note);
+  // Reproduce a client that appended both blocks to an already signed draft.
+  const draft = thread!.draft + '\n\n{{balance}}\n\n{{payment}}';
+  const result = await collections.reply(thread!._id, draft, inbound.id);
+  expect(send).toHaveBeenCalledOnce();
+  const outgoing = send.mock.calls[0][0];
+  expect(outgoing.body).toBe(result.body);
+  expect((await s.messages.findOne({ _id: outgoing.id }))?.body).toBe(outgoing.body);
+  expect(outgoing.body).toContain(note + '\n\nYour outstanding invoices are');
+  expect(outgoing.body).toContain('INV-1005 — INR 59,000.00, due 2026-10-20');
+  expect(outgoing.body).toContain('Total outstanding: INR 1,18,000.00\n\nPayment methods:');
+  expect(outgoing.body).toMatch(
+    /Account 000111222333, IFSC EXMP0000142, SWIFT EXMPINBBXXX\n\nAccounts Team · AcmeCorp$/,
+  );
+  expect(outgoing.body).not.toContain('{{');
 });
 it('rejects unsafe model drafts while retaining the hold', async () => {
   for (const bad of [

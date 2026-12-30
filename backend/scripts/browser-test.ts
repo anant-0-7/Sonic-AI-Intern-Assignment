@@ -15,12 +15,24 @@ export async function startApi(password: string) {
       PORT: '4193',
     });
     const store = await connect(config);
-    const { app, queue, collections } = createApp(store, config, undefined, async () => ({
-      intents: ['extension'],
-      confidence: 1,
-      review_draft:
-        'Thank you for explaining your request for extra time. Our team will review the proposed change.',
-    }));
+    const { app, queue, collections } = createApp(store, config, undefined, async ({ body }) =>
+      body.startsWith('We paid')
+        ? { intents: ['paid_claim'], confidence: 1, review_draft: '' }
+        : {
+            intents: ['extension'],
+            confidence: 1,
+            review_draft:
+              'Thank you for explaining your request for extra time. Our team will review the proposed change.',
+          },
+    );
+    await collections.receive({
+      id: '<paid@customer.invalid>',
+      sender: 'customer2@example.com',
+      subject: 'Payment for INV-1004',
+      body: 'We paid INV-1004 yesterday, reference N123456789.',
+      references: [],
+      automatic: false,
+    });
     // Drive the same review path as a real inbound message without connecting to IMAP.
     for (const sender of ['customer2@example.com', 'unknown@example.com']) {
       await collections.receive({

@@ -8,8 +8,23 @@ import { Avatar, Badge, Button, Empty, Loading, PageHead, SearchBox, Tabs } from
 import { RunReminders } from '../components/InvoiceTable';
 import type { Conversation, Message } from '../types';
 
+const replyBlocks = [
+  { token: '{{balance}}', label: 'Open invoices' },
+  { token: '{{payment}}', label: 'Bank details' },
+];
+
+function insertReplyBlock(draft: string, token: string, signature: string) {
+  const text = draft.trimEnd();
+  const lastLine = text.lastIndexOf('\n') + 1;
+  if (text.slice(lastLine).trim() === signature) {
+    return [text.slice(0, lastLine).trimEnd(), token, signature].filter(Boolean).join('\n\n');
+  }
+  return [text, token].filter(Boolean).join('\n\n');
+}
+
 function Review({ thread }: { thread: Conversation }) {
-  const { live, customer } = useWorkspace();
+  const { live, customer, org } = useWorkspace();
+  const signature = org.accounts_contact_name + ' · ' + org.name;
   const [body, change] = useState(thread.draft || '');
   const contact = customer(thread.customer_id);
   const send = useAction(
@@ -48,21 +63,23 @@ function Review({ thread }: { thread: Conversation }) {
         />
       </label>
       <div className="flex gap-2 flex-wrap">
-        {['balance', 'payment'].map((s) => (
+        {replyBlocks.map(({ token, label }) => (
           <Button
-            key={s}
+            key={token}
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => change((text) => text.trimEnd() + '\n\n{{' + s + '}}')}
+            disabled={body.includes(token)}
+            onClick={() => change((text) => insertReplyBlock(text, token, signature))}
           >
-            + {s === 'balance' ? 'Open invoices' : 'Payment details'}
+            + {label}
           </Button>
         ))}
       </div>
       <p className="muted text-xs">
-        Use these blocks for amounts, bank details and dates. The backend inserts the current verified
-        figures.
+        When you {live ? 'send the reply' : 'save the preview'}, <code>{'{{payment}}'}</code> adds bank
+        details and payment methods. <code>{'{{balance}}'}</code> adds open invoices, amounts and due
+        dates.
       </p>
       <Button type="submit" busy={send.isPending} disabled={!body.trim()}>
         <Send />

@@ -27,16 +27,72 @@ test('review queue allows edits for known contacts and blocks unknown senders', 
   await expect(page.getByLabel('Review reply')).toHaveCount(0);
   await page.locator('.thread-option').filter({ hasText: 'Kestrel Foods' }).click();
   await expect(page.getByText(/Gemini draft/)).toBeVisible();
-  await expect(page.getByLabel('Review reply')).toHaveValue(/request for extra time/);
-  await page.getByLabel('Review reply').fill('Our team will review your request.');
+  const reply = page.getByLabel('Review reply');
+  const bankDetails = btn(page, '+ Bank details');
+  await expect(reply).toHaveValue(/request for extra time/);
+  const draft = await reply.inputValue();
+  const signature = 'Accounts Team · AcmeCorp';
+  expect(draft.endsWith(signature)).toBe(true);
+  await reply.clear();
+  await bankDetails.click();
+  await expect(reply).toHaveValue('{{payment}}');
+  await expect(bankDetails).toBeDisabled();
+  await reply.fill('Our team will review your request.');
   await btn(page, '+ Open invoices').click();
+  await expect(reply).toHaveValue('Our team will review your request.\n\n{{balance}}');
+  await reply.fill(draft + '\n');
+  await btn(page, '+ Open invoices').click();
+  await bankDetails.click();
+  await expect(reply).toHaveValue(
+    draft.replace(signature, '{{balance}}\n\n{{payment}}\n\n' + signature),
+  );
   await shot(page, 'review');
   await btn(page, 'Save reply preview').click();
   await expect(page.getByText('Reply preview saved')).toBeVisible();
   await page.getByRole('button', { name: /All conversations/ }).click();
-  await page.locator('.thread-option').filter({ hasText: 'Kestrel Foods' }).click();
+  await page.locator('.thread-option').filter({ hasText: 'Request from customer2@example.com' }).click();
   await expect(page.getByText(/Total outstanding: INR 1,18,000.00/)).toBeVisible();
-  await expect(page.getByText(/Our team will review your request\./)).toBeVisible();
+  const preview = page.locator('.message.out p').filter({ hasText: 'request for extra time' });
+  await expect(preview).toContainText('Payment methods:');
+  await expect(preview).toContainText('Account 000111222333, IFSC EXMP0000142, SWIFT EXMPINBBXXX');
+  await expect(preview).toHaveText(
+    /INV-1004[\s\S]*INV-1005[\s\S]*SWIFT EXMPINBBXXX\s+Accounts Team · AcmeCorp$/,
+  );
+  await expect(preview).not.toContainText('{{');
+});
+test('a payment email appears beside the credit, explains its match and links to the original thread', async ({
+  page,
+}) => {
+  await login(page);
+  await page.getByRole('link', { name: 'Upload statement' }).click();
+  await page
+    .getByLabel('Statement file')
+    .setInputFiles(resolve('../backend/tests/fixtures/statement-payment-email.csv'));
+  await btn(page, 'Upload and review').click();
+  const row = page.getByRole('row').filter({ hasText: 'NEFT CR KESTREL FOODS' });
+  const body = 'We paid INV-1004 yesterday, reference N123456789.';
+  await expect(row.locator('.email-excerpt')).toContainText(body);
+  await expect(row.locator('.id-link')).toHaveText('INV-1004');
+  await expect(row).toContainText('Payment email matches reference and invoice');
+  await shot(page, 'payment-email-row');
+  await row.getByRole('button').click();
+  const drawer = page.getByRole('dialog');
+  await expect(drawer.locator('.payment-email')).toContainText('customer2@example.com');
+  await expect(drawer.getByText(body)).toBeVisible();
+  await expect(drawer.getByLabel('Invoice 1')).toHaveValue('INV-1004');
+  await shot(page, 'payment-email-review');
+  const popup = page.waitForEvent('popup');
+  await drawer.getByRole('link', { name: 'Open conversation' }).click();
+  const conversation = await popup;
+  await expect(conversation.locator('.message.in')).toContainText(body);
+  await conversation.close();
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expect(drawer.getByText(body)).toBeVisible();
+  expect(await drawer.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await close(page);
+  await expect(row.locator('.email-excerpt')).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  await shot(page, 'payment-email-mobile');
 });
 test('operator can browse currencies, contacts, invoice details and preview mail', async ({ page }) => {
   await page.goto('/');

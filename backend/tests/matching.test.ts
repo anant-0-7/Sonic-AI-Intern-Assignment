@@ -4,6 +4,7 @@ import { describe, it, expect } from 'vitest';
 import { root } from '../src/config.js';
 import { minor, businessDay, customerSchema, invoiceSchema, overdue, open } from '../src/domain.js';
 import { matcher } from '../src/matching/rank.js';
+import { paymentReference } from '../src/matching/reference.js';
 import { parseCsv } from '../src/matching/parse.js';
 const data = (file: string) => readFileSync(join(root, 'data', file));
 const rows = parseCsv(data('bank_statement_sample.csv'));
@@ -102,6 +103,15 @@ describe('invoice rules', () => {
   });
 });
 describe('bank evidence', () => {
+  it('extracts a single complete bank reference without losing zeroes or separators', () => {
+    expect(paymentReference('We paid INV-1004 yesterday, reference\nN123456789.')).toBe('N123456789');
+    expect(paymentReference('UTR no: 00123456789')).toBe('00123456789');
+    expect(paymentReference('Txn ID # ab-21/004, ref. AB-21/004')).toBe('AB-21/004');
+    expect(paymentReference('We paid INV-1004, reference INV-1004')).toBeUndefined();
+    expect(paymentReference('Payment of 59000 on INV-1004')).toBeUndefined();
+    expect(paymentReference('Ref: N123456789.11')).toBeUndefined();
+    expect(paymentReference('Ref: N123456789 or UTR N123456780')).toBeUndefined();
+  });
   it('processes 12 credits and excludes both debits, weak names and interest', () => {
     expect(
       rows.map((r) =>

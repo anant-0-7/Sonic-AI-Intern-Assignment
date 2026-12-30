@@ -1,12 +1,14 @@
 import { useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import {
   ArrowLeftRight,
   Check,
   ChevronRight,
   CloudUpload,
+  ExternalLink,
   FileSpreadsheet,
+  Mail,
   Plus,
   Trash2,
   Upload,
@@ -26,7 +28,7 @@ import {
   Select,
   Tabs,
 } from '../components/ui';
-import type { Allocation, Receipt, Statement, Invoice } from '../types';
+import type { Allocation, Receipt, Statement, Invoice, PaymentEmail } from '../types';
 
 function UploadModal({ close, open }: { close: () => void; open: (id: string) => void }) {
   const [file, setFile] = useState<File>();
@@ -98,6 +100,35 @@ function UploadModal({ close, open }: { close: () => void; open: (id: string) =>
         </Button>
       </div>
     </Modal>
+  );
+}
+
+function EmailEvidence({ email }: { email: PaymentEmail }) {
+  const { customer } = useWorkspace();
+  return (
+    <article className="match-note payment-email">
+      <div className="pair">
+        <b className="inline-flex items-center gap-2">
+          <Mail size={16} /> Payment email
+        </b>
+        <Link
+          className="text-link inline-flex items-center gap-1"
+          to={'/collections?thread=' + encodeURIComponent(email.thread)}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          Open conversation <ExternalLink size={13} />
+        </Link>
+      </div>
+      <strong>{customer(email.customer_id)?.name}</strong>
+      <p>
+        {email.sender} · {timestamp(email.created)}
+      </p>
+      <blockquote>
+        {email.subject && <b>{email.subject}</b>}
+        <p>{email.body}</p>
+      </blockquote>
+    </article>
   );
 }
 
@@ -194,6 +225,9 @@ function Review({ row, close }: { row: Receipt; close: () => void }) {
           <span>{row.narration}</span>
           <strong>{format(row.credit || row.debit)}</strong>
         </div>
+        {row.payment_emails?.map((email) => (
+          <EmailEvidence key={email._id} email={email} />
+        ))}
         {pending ? (
           <>
             <div className="match-note">
@@ -446,8 +480,13 @@ function Review({ row, close }: { row: Receipt; close: () => void }) {
 }
 
 function Ledger({ id }: { id: string }) {
-  const { data, error, refetch } = useResource<Statement<Receipt>>('statements/' + id + '/rows');
+  const { live } = useWorkspace();
   const [selected, select] = useState<string>();
+  const { data, error, refetch } = useResource<Statement<Receipt>>(
+    'statements/' + id + '/rows',
+    true,
+    live && !selected ? 15000 : false,
+  );
   const [q, search] = useState('');
   const [filter, setFilter] = useState('pending');
   if (!data) return <Loading error={error} retry={() => refetch()} />;
@@ -459,6 +498,7 @@ function Ledger({ id }: { id: string }) {
       [
         r.reference,
         r.narration,
+        ...(r.payment_emails?.flatMap((e) => [e.sender, e.subject, ...e.invoice_numbers]) ?? []),
         ...((r.suggestion || r.payment)?.allocations.map((a) => a.invoice_number) ?? []),
       ]
         .join(' ')
@@ -502,6 +542,17 @@ function Ledger({ id }: { id: string }) {
                     <td className="wrap-cell">
                       <b>{r.narration}</b>
                       <small>{r.reference || 'No reference'}</small>
+                      {r.payment_emails?.length ? (
+                        <div className="email-excerpt">
+                          <span className="inline-flex items-center gap-1">
+                            <Mail size={13} />
+                            {r.payment_emails.length === 1
+                              ? 'Payment email'
+                              : plural(r.payment_emails.length, 'payment email')}
+                          </span>
+                          <p>{r.payment_emails[0].body}</p>
+                        </div>
+                      ) : null}
                       {r.duplicate_risk && <Badge kind="overdue">Possible duplicate</Badge>}
                     </td>
                     <td className="amount">

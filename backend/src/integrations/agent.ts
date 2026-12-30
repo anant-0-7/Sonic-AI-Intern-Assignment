@@ -84,6 +84,7 @@ export function gemini(c: Config): Agent {
 }
 export const reviewText =
   'Thank you for getting in touch. Our Accounts Team will review your message and follow up.';
+const signature = (org: Organization) => org.accounts_contact_name + ' · ' + org.name;
 
 // Model-written prose is exclusively for a human reviewer. Automatic mail uses compose().
 export function reviewDraft(ctx: Context, plan: Plan, otherCustomers: Customer[]) {
@@ -100,11 +101,7 @@ export function reviewDraft(ctx: Context, plan: Plan, otherCustomers: Customer[]
     otherCustomers.some((other) => text.toLowerCase().includes(other.name.split(' ')[0].toLowerCase()))
   )
     return;
-  return [
-    'Dear ' + ctx.customer.contact_name + ',',
-    text,
-    ctx.org.accounts_contact_name + ' · ' + ctx.org.name,
-  ].join('\n\n');
+  return ['Dear ' + ctx.customer.contact_name + ',', text, signature(ctx.org)].join('\n\n');
 }
 export function sections(ctx: Context) {
   const { org, invoices } = ctx,
@@ -154,11 +151,27 @@ export function compose(ctx: Context, plan: Plan) {
   return [
     'Dear ' + ctx.customer.contact_name + ',',
     ...Array.from(blocks, (b) => values[b]),
-    ctx.org.accounts_contact_name + ' · ' + ctx.org.name,
+    signature(ctx.org),
   ].join('\n\n');
 }
 export function manualText(ctx: Context, draft: string) {
   const values = sections(ctx);
+  // Older editors appended blocks below the sign-off. Only move standalone financial
+  // placeholders, leaving intentional postscripts and custom signatures untouched.
+  const signOff = signature(ctx.org);
+  const lines = draft.split(/\r?\n/);
+  const index = lines.findLastIndex((line) => line.trim() === signOff);
+  if (index >= 0) {
+    const tail = lines
+      .slice(index + 1)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (tail.length && tail.every((line) => line === '{{balance}}' || line === '{{payment}}')) {
+      draft = [lines.slice(0, index).join('\n').trimEnd(), ...tail, signOff]
+        .filter(Boolean)
+        .join('\n\n');
+    }
+  }
   // Keep numeric facts in server-rendered blocks, even on human-edited replies.
   let plain = draft;
   for (const text of Object.values(values)) plain = plain.replaceAll(text, '');

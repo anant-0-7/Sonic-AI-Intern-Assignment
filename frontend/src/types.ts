@@ -89,6 +89,11 @@ export interface Payment {
   created: string;
   allocations: (Allocation & { tds: number })[];
 }
+export type PaymentEmail = Pick<Message, '_id' | 'thread' | 'created' | 'subject' | 'body'> & {
+  sender: string;
+  customer_id: string;
+  invoice_numbers: string[];
+};
 export interface Receipt {
   _id: string;
   txn_date: string;
@@ -99,6 +104,7 @@ export interface Receipt {
   debit: number;
   state: 'pending' | 'rejected' | 'approved' | 'debit';
   duplicate_risk: boolean;
+  payment_emails?: PaymentEmail[];
   suggestion?: { score: number; reason: string; allocations: Allocation[] };
   payment?: Payment;
 }

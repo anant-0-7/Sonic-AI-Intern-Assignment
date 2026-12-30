@@ -1,8 +1,16 @@
 import { z } from 'zod';
-import { type Store } from '../repositories/store.js';
-import { type Receipt, type Payment, type Invoice, total, requireThat } from '../domain.js';
+import { referenceCollation, type Store } from '../repositories/store.js';
+import {
+  type Customer,
+  type PaymentEmail,
+  type Receipt,
+  type Payment,
+  type Invoice,
+  total,
+  requireThat,
+} from '../domain.js';
 import { digest, parseCsv } from '../matching/parse.js';
-import { eligibleTds, matcher } from '../matching/rank.js';
+import { eligibleTds, invoiceRefs, matcher } from '../matching/rank.js';
 
 export const approvalSchema = z.strictObject({
   allocations: z
@@ -46,14 +54,18 @@ export class Reconciliation {
       // One indexed lookup and a bulk upsert keep statement size from driving round trips.
       const keys = [...new Set(receipts.map((r) => r.reference).filter(Boolean))];
       const known = await collection
-        .find({ reference: { $in: keys } }, { session, projection: { _id: 1, reference: 1 } })
+        .find(
+          { reference: { $in: keys } },
+          { session, projection: { _id: 1, reference: 1 }, collation: referenceCollation },
+        )
         .toArray();
-      const byReference = new Map(known.map((r) => [r.reference, r._id]));
+      const byReference = new Map(known.map((r) => [r.reference.toUpperCase(), r._id]));
       const changes = receipts.map((r) => {
         if (r.reference) {
-          const prior = byReference.get(r.reference);
+          const reference = r.reference.toUpperCase();
+          const prior = byReference.get(reference);
           if (prior && prior !== r._id) r.duplicate_risk = true;
-          byReference.set(r.reference, r._id);
+          byReference.set(reference, r._id);
         }
         return { updateOne: { filter: { _id: r._id }, update: { $setOnInsert: r }, upsert: true } };
       });
@@ -65,12 +77,71 @@ export class Reconciliation {
     });
     return this.details(id);
   }
+  // Join at read time so either the email or the statement can arrive first.
+  private async paymentEmails(rows: Receipt[], customers: Customer[]) {
+    const s = this.store;
+    const linked = new Map<string, PaymentEmail[]>();
+    const refs = rows.filter((r) => r.credit && r.reference).map((r) => r.reference.toUpperCase());
+    if (!refs.length) return linked;
+    const messages = await s.messages
+      .find({
+        direction: 'in',
+        state: 'received',
+        intent: 'paid_claim',
+        payment_reference: { $in: refs },
+      })
+      .sort({ created: -1 })
+      .toArray();
+    if (!messages.length) return linked;
+    const threads = await s.conversations
+      .find({ _id: { $in: messages.map((m) => m.thread) }, state: { $ne: 'ignored' } })
+      .toArray();
+    const byThread = new Map(threads.map((t) => [t._id, t]));
+    const contacts = new Map(customers.map((c) => [c._id, c.contact_email]));
+    // Even the first credit becomes ambiguous when another import reuses its reference.
+    const credits = await s.receipts
+      .find(
+        { reference: { $in: messages.map((m) => m.payment_reference!) }, credit: { $gt: 0 } },
+        { projection: { reference: 1 }, collation: referenceCollation },
+      )
+      .toArray();
+    const counts = new Map<string, number>();
+    for (const row of credits) {
+      const ref = row.reference.toUpperCase();
+      counts.set(ref, (counts.get(ref) ?? 0) + 1);
+    }
+    for (const { _id, thread, created, subject, body, payment_reference: ref } of messages) {
+      const contact = byThread.get(thread);
+      if (
+        !ref ||
+        counts.get(ref) !== 1 ||
+        !contact?.customer_id ||
+        contacts.get(contact.customer_id) !== contact.email
+      )
+        continue;
+      const group = linked.get(ref) ?? [];
+      group.push({
+        _id,
+        thread,
+        created,
+        subject,
+        body,
+        customer_id: contact.customer_id,
+        sender: contact.email,
+        invoice_numbers: invoiceRefs(subject + ' ' + body).sort(),
+      });
+      linked.set(ref, group);
+    }
+    return linked;
+  }
   async details(id: string) {
     const s = this.store;
     const statement = await s.statements.findOne({ _id: id });
     requireThat(statement, 'Statement not found', 404);
-    const match = matcher(await s.customers.find().toArray(), await s.openInvoices());
+    const customers = await s.customers.find().toArray();
+    const match = matcher(customers, await s.openInvoices());
     const rows = await s.receipts.find({ _id: { $in: statement.rows } }).toArray();
+    const emails = await this.paymentEmails(rows, customers);
     const payments = await s.payments.find({ _id: { $in: statement.rows } }).toArray();
     const byId = new Map(rows.map((r) => [r._id, r]));
     const paymentsById = new Map(payments.map((p) => [p._id, p]));
@@ -79,9 +150,11 @@ export class Reconciliation {
       rows: statement.rows.map((id) => {
         const r = byId.get(id);
         requireThat(r, 'Statement changed during review. Refresh the list.', 409);
+        const payment_emails = r.credit ? emails.get(r.reference.toUpperCase()) : undefined;
         return {
           ...r,
-          suggestion: r.state === 'pending' ? match(r) : undefined,
+          payment_emails,
+          suggestion: r.state === 'pending' ? match(r, payment_emails) : undefined,
           payment: paymentsById.get(id),
         };
       }),
